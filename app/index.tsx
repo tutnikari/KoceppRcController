@@ -13,7 +13,7 @@ import {
   View,
   useColorScheme,
 } from "react-native";
-import { TouchableOpacity as RNGHTouchable } from "react-native-gesture-handler";
+import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import MapView, { Marker } from "react-native-maps";
 import { mqttHelper, TOPIC_CONTROL, TOPIC_GPS } from "../lib/mqtt";
 
@@ -36,6 +36,73 @@ const CMD_EXTRA_OFF = "x";
 const CMD_SPEED_100 = "9";
 
 const colorAccentBlue = "#3B82F6";
+
+// ──────────────────────────────────────────────
+//  MULTITOUCH BUTTONS (native gesture system)
+//  Each button owns an independent gesture handler, so multiple
+//  fingers on different buttons are tracked at the same time.
+// ──────────────────────────────────────────────
+
+// Momentary "press & hold" button → fires onPressIn on touch-down,
+// onPressOut on release/cancel. Works with multitouch.
+function HoldButton({ containerStyle, style, onPressIn, onPressOut, children }: any) {
+  // Keep latest handlers in a ref so the gesture identity stays STABLE.
+  // (If the gesture object changed on every render — e.g. on each GPS
+  //  update — an in-progress touch would get dropped.)
+  const handlers = useRef({ onPressIn, onPressOut });
+  handlers.current.onPressIn = onPressIn;
+  handlers.current.onPressOut = onPressOut;
+
+  const gesture = useMemo(
+    () =>
+      Gesture.LongPress()
+        .minDuration(0)
+        .maxDistance(100000)
+        .shouldCancelWhenOutside(false)
+        .runOnJS(true)
+        .onBegin(() => handlers.current.onPressIn && handlers.current.onPressIn())
+        .onFinalize(() => handlers.current.onPressOut && handlers.current.onPressOut()),
+    [],
+  );
+
+  return (
+    <GestureDetector gesture={gesture}>
+      {containerStyle ? (
+        <View style={containerStyle}>
+          <View style={style}>{children}</View>
+        </View>
+      ) : (
+        <View style={style}>{children}</View>
+      )}
+    </GestureDetector>
+  );
+}
+
+// Tap button (toggles). Also lives in the native gesture system so it
+// never steals the touch responder from a held drive button.
+function TapButton({ style, activeStyle, onPress, children }: any) {
+  const [pressed, setPressed] = useState(false);
+  const handler = useRef(onPress);
+  handler.current = onPress;
+
+  const gesture = useMemo(
+    () =>
+      Gesture.Tap()
+        .maxDuration(100000)
+        .maxDistance(100000)
+        .runOnJS(true)
+        .onBegin(() => setPressed(true))
+        .onFinalize(() => setPressed(false))
+        .onEnd(() => handler.current && handler.current()),
+    [],
+  );
+
+  return (
+    <GestureDetector gesture={gesture}>
+      <View style={[style, pressed && activeStyle]}>{children}</View>
+    </GestureDetector>
+  );
+}
 
 const mapStyleDark = [
   { elementType: "geometry", stylers: [{ color: "#242f3e" }] },
@@ -212,41 +279,10 @@ export default function ControllerScreen() {
   };
 
   // ──────────────────────────────────────────────
-  //  SUB-COMPONENTS
-  // ──────────────────────────────────────────────
-  const TopButton = ({ label, onPress, isActive, customColor }: any) => (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.topBtn,
-        { borderColor: theme.border },
-        isActive && { backgroundColor: customColor || theme.centerBtnActiveBg, borderColor: customColor || theme.border },
-        pressed && !isActive && { backgroundColor: theme.centerBtnActiveBg },
-      ]}
-    >
-      <Text style={[styles.topBtnText, { color: isDark ? "#FFFFFF" : isActive ? "#FFFFFF" : theme.text }]}>{label}</Text>
-    </Pressable>
-  );
-
-  const CenterButton = ({ label, icon, onPress, isActive, isMomentary, onPressIn, onPressOut }: any) => {
-    const [btnPressed, setBtnPressed] = useState(false);
-    const active = isMomentary ? btnPressed : isActive;
-    return (
-      <Pressable
-        onPress={!isMomentary ? onPress : undefined}
-        onPressIn={isMomentary ? () => { setBtnPressed(true); if (onPressIn) onPressIn(); } : undefined}
-        onPressOut={isMomentary ? () => { setBtnPressed(false); if (onPressOut) onPressOut(); } : undefined}
-        style={[styles.centerBtn, { borderColor: theme.border }, active && { backgroundColor: theme.centerBtnActiveBg }]}
-      >
-        <Text style={[styles.centerBtnText, { color: theme.text }]}>{icon} {label}</Text>
-      </Pressable>
-    );
-  };
-
-  // ──────────────────────────────────────────────
   //  RENDER
   // ──────────────────────────────────────────────
   return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
     <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
       <StatusBar hidden />
 
@@ -272,28 +308,35 @@ export default function ControllerScreen() {
 
       {/* ── HEADER ── */}
       <View style={styles.header}>
-        <TopButton label="DEPAN" isActive={lampuPolisi === CMD_FRONT_ON} customColor="#8B5CF6"
-          onPress={() => setLampuPolisi(prev => prev === CMD_FRONT_ON ? CMD_FRONT_OFF : CMD_FRONT_ON)} />
-        <TopButton label="BELAKANG" isActive={lampuBelakang === CMD_BACK_ON} customColor="#06B6D4"
-          onPress={() => setLampuBelakang(prev => prev === CMD_BACK_ON ? CMD_BACK_OFF : CMD_BACK_ON)} />
+        <TapButton
+          style={[styles.topBtn, { borderColor: lampuPolisi === CMD_FRONT_ON ? "#8B5CF6" : theme.border, backgroundColor: lampuPolisi === CMD_FRONT_ON ? "#8B5CF6" : "transparent" }]}
+          activeStyle={{ backgroundColor: theme.centerBtnActiveBg }}
+          onPress={() => setLampuPolisi(prev => prev === CMD_FRONT_ON ? CMD_FRONT_OFF : CMD_FRONT_ON)}
+        >
+          <Text style={[styles.topBtnText, { color: isDark || lampuPolisi === CMD_FRONT_ON ? "#FFFFFF" : theme.text }]}>DEPAN</Text>
+        </TapButton>
+
+        <TapButton
+          style={[styles.topBtn, { borderColor: lampuBelakang === CMD_BACK_ON ? "#06B6D4" : theme.border, backgroundColor: lampuBelakang === CMD_BACK_ON ? "#06B6D4" : "transparent" }]}
+          activeStyle={{ backgroundColor: theme.centerBtnActiveBg }}
+          onPress={() => setLampuBelakang(prev => prev === CMD_BACK_ON ? CMD_BACK_OFF : CMD_BACK_ON)}
+        >
+          <Text style={[styles.topBtnText, { color: isDark || lampuBelakang === CMD_BACK_ON ? "#FFFFFF" : theme.text }]}>BELAKANG</Text>
+        </TapButton>
+
         <View style={[styles.topBtn, { borderColor: theme.border }]}>
           <Text style={[styles.topBtnText, { color: theme.text }]}>
             <Text style={{ color: isConnected ? "#34D399" : theme.textMuted }}>●</Text>{" "}KOCEPPP
           </Text>
         </View>
-        <TopButton
-          label={isConnected ? "DISCONNECT" : "CONNECT"}
-          isActive={true}
-          customColor={isConnected ? "#EF4444" : "#10B981"}
-          onPress={() => {
-            if (isConnected) {
-              setIsConnected(false);
-              mqttHelper.disconnect();
-            } else {
-              mqttHelper.connect();
-            }
-          }}
-        />
+
+        <TapButton
+          style={[styles.topBtn, { borderColor: isConnected ? "#EF4444" : "#10B981", backgroundColor: isConnected ? "#EF4444" : "#10B981" }]}
+          activeStyle={{ opacity: 0.7 }}
+          onPress={toggleConnect}
+        >
+          <Text style={[styles.topBtnText, { color: "#FFFFFF" }]}>{isConnected ? "DISCONNECT" : "CONNECT"}</Text>
+        </TapButton>
       </View>
 
       {/* ── MAIN ── */}
@@ -302,27 +345,25 @@ export default function ControllerScreen() {
         {/* ── LEFT PANEL: GERAK (MAJU/MUNDUR) ── */}
         <View style={styles.sideCol} pointerEvents="box-none">
           <View style={styles.verticalDpad} pointerEvents="box-none">
-            <RNGHTouchable
+            <HoldButton
               onPressIn={() => setArahGerak(CMD_FORWARD)}
               onPressOut={() => setArahGerak(prev => prev === CMD_FORWARD ? CMD_STOP : prev)}
               containerStyle={[styles.dpadBtnVertical, styles.dpadTopVertical]}
               style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahGerak === CMD_FORWARD ? theme.btnActive : theme.btnInactiveBg }]}
-              activeOpacity={0.7}
             >
               <Text style={[styles.dpadIcon, { color: theme.textMuted }]}>▲</Text>
               <Text style={[styles.dpadText, { color: theme.textMuted }]}>MAJU</Text>
-            </RNGHTouchable>
+            </HoldButton>
 
-            <RNGHTouchable
+            <HoldButton
               onPressIn={() => setArahGerak(CMD_BACKWARD)}
               onPressOut={() => setArahGerak(prev => prev === CMD_BACKWARD ? CMD_STOP : prev)}
               containerStyle={[styles.dpadBtnVertical, styles.dpadBottomVertical]}
               style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahGerak === CMD_BACKWARD ? theme.btnActive : theme.btnInactiveBg }]}
-              activeOpacity={0.7}
             >
               <Text style={[styles.dpadText, { color: theme.textMuted }]}>MUNDUR</Text>
               <Text style={[styles.dpadIcon, { color: theme.textMuted, marginTop: 4 }]}>▼</Text>
-            </RNGHTouchable>
+            </HoldButton>
           </View>
           <Text style={[styles.subText, { color: theme.textMuted, marginTop: 10 }]}>GERAK</Text>
         </View>
@@ -368,41 +409,50 @@ export default function ControllerScreen() {
           </View>
 
           <View style={styles.centerBtnRow}>
-            <CenterButton label="KLAKSON" icon="🔔" isMomentary={true} isActive={klakson === CMD_HORN_ON}
+            {/* KLAKSON = momentary (hold) → HoldButton for multitouch */}
+            <HoldButton
               onPressIn={() => setKlakson(CMD_HORN_ON)}
               onPressOut={() => setKlakson(CMD_HORN_OFF)}
-            />
+              style={[styles.centerBtn, { borderColor: theme.border }, klakson === CMD_HORN_ON && { backgroundColor: theme.centerBtnActiveBg }]}
+            >
+              <Text style={[styles.centerBtnText, { color: theme.text }]}>🔔 KLAKSON</Text>
+            </HoldButton>
+
             <View style={{ width: 15 }} />
-            <CenterButton label="LINEFOLLOWER" icon="↔" isActive={lfMode === CMD_EXTRA_ON}
+
+            {/* LINEFOLLOWER = toggle → TapButton */}
+            <TapButton
+              style={[styles.centerBtn, { borderColor: theme.border }, lfMode === CMD_EXTRA_ON && { backgroundColor: theme.centerBtnActiveBg }]}
+              activeStyle={{ backgroundColor: theme.centerBtnActiveBg }}
               onPress={() => setLfMode(prev => prev === CMD_EXTRA_ON ? CMD_EXTRA_OFF : CMD_EXTRA_ON)}
-            />
+            >
+              <Text style={[styles.centerBtnText, { color: theme.text }]}>↔ LINEFOLLOWER</Text>
+            </TapButton>
           </View>
         </View>
 
         {/* ── RIGHT PANEL: BELOK (KIRI/KANAN) ── */}
         <View style={styles.sideCol} pointerEvents="box-none">
           <View style={styles.horizontalDpad} pointerEvents="box-none">
-            <RNGHTouchable
+            <HoldButton
               onPressIn={() => setArahBelok(CMD_LEFT)}
               onPressOut={() => setArahBelok(prev => prev === CMD_LEFT ? CMD_STOP : prev)}
               containerStyle={[styles.dpadBtnHorizontal, styles.dpadLeftHorizontal]}
               style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahBelok === CMD_LEFT ? theme.btnActive : theme.btnInactiveBg }]}
-              activeOpacity={0.7}
             >
               <Text style={[styles.dpadIcon, { color: theme.textMuted }]}>◄</Text>
               <Text style={[styles.dpadText, { color: theme.textMuted }]}>KIRI</Text>
-            </RNGHTouchable>
+            </HoldButton>
 
-            <RNGHTouchable
+            <HoldButton
               onPressIn={() => setArahBelok(CMD_RIGHT)}
               onPressOut={() => setArahBelok(prev => prev === CMD_RIGHT ? CMD_STOP : prev)}
               containerStyle={[styles.dpadBtnHorizontal, styles.dpadRightHorizontal]}
               style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahBelok === CMD_RIGHT ? theme.btnActive : theme.btnInactiveBg }]}
-              activeOpacity={0.7}
             >
               <Text style={[styles.dpadIcon, { color: theme.textMuted }]}>►</Text>
               <Text style={[styles.dpadText, { color: theme.textMuted }]}>KANAN</Text>
-            </RNGHTouchable>
+            </HoldButton>
           </View>
           <Text style={[styles.subText, { color: theme.textMuted, marginTop: 10 }]}>ARAH</Text>
         </View>
@@ -417,6 +467,7 @@ export default function ControllerScreen() {
         <Text style={[styles.footerText, { color: theme.textMuted }]}>teknik otomasi</Text>
       </View>
     </SafeAreaView>
+    </GestureHandlerRootView>
   );
 }
 
@@ -479,9 +530,9 @@ const styles = StyleSheet.create({
   dpadBtnHorizontal: { position: 'absolute', width: 75, height: 80 },
   dpadLeftHorizontal: { left: 0, top: 0 },
   dpadRightHorizontal: { right: 0, top: 0 },
-  
+
   rnghBtn: { flex: 1, borderWidth: 1, borderRadius: 10, alignItems: "center", justifyContent: "center", width: "100%", height: "100%" },
-  
+
   dpadIcon: { fontSize: 14, marginBottom: 2 },
   dpadText: { fontSize: 9, fontWeight: "bold", letterSpacing: 0.5 },
   subText: { fontSize: 10, letterSpacing: 1, fontWeight: "600" },
